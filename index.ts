@@ -1,12 +1,16 @@
 import { AdminForthPlugin, Filters, Sorts, AdminForthDataTypes } from "adminforth";
-import type { IAdminForth, IHttpServer, AdminForthResource } from "adminforth";
+import type { IAdminForth, IHttpServer, AdminForthResource, IOperationalResource, IAdminForthSingleFilter } from "adminforth";
 import type { PluginOptions } from './types.js';
 import { parseHumanNumber } from './utils/parseNumber.js';
 import { parseDuration } from './utils/parseDuration.js';
 
+// stays under every connector's bind-parameter limit for one DELETE ... IN (...)
+const DELETE_BATCH_SIZE = 1000;
+// a larger setInterval delay overflows and fires every 1 ms; cleaning up earlier than asked is harmless
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
 export default class AutoRemovePlugin extends AdminForthPlugin {
   options: PluginOptions;
-  resource?: AdminForthResource;
   timer?: NodeJS.Timeout;
 
   constructor(options: PluginOptions) {
@@ -22,11 +26,7 @@ export default class AutoRemovePlugin extends AdminForthPlugin {
   async modifyResourceConfig(adminforth: IAdminForth, resourceConfig: AdminForthResource) {
     super.modifyResourceConfig(adminforth, resourceConfig);
 
-    if (resourceConfig) {
-      this.resource = resourceConfig;
-    }
-
-    const intervalMs = parseDuration(this.options.interval || '1d');
+    const intervalMs = Math.min(parseDuration(this.options.interval || '1d'), MAX_TIMER_DELAY_MS);
     this.timer = setInterval(() => {
       this.runCleanup(adminforth).catch(console.error);
     }, intervalMs);
@@ -73,34 +73,34 @@ export default class AutoRemovePlugin extends AdminForthPlugin {
   }
   
   private async cleanupByCount(adminforth: IAdminForth, resourceConfig: AdminForthResource) {
-    const limit = parseHumanNumber(this.options.keepAtLeast!);
-    const resource = adminforth.resource(this.resource.resourceId);
+    const resource = adminforth.resource(resourceConfig.resourceId);
+    const total = await resource.count([]) - parseHumanNumber(this.options.keepAtLeast!);
+    if (total <= 0) return;
 
-    const allRecords = await resource.list([], null, null, [Sorts.ASC(this.options.createdAtField)]);
-    if (allRecords.length <= limit) return;
-
-    const toDelete = allRecords.slice(0, allRecords.length - limit);
-    const pkColumn = this.resource.columns.find(c => c.primaryKey)!.name;
-    const ids = toDelete.map(r => r[pkColumn]);
-
-    await resource.dataConnector.deleteMany({ resource: resourceConfig, recordIds: ids });
-
-    console.log(`AutoRemovePlugin: deleted ${toDelete.length} records due to count-based limit`);
+    const deleted = await this.deleteOldest(resource, resourceConfig, [], total);
+    console.log(`AutoRemovePlugin: deleted ${deleted} records due to count-based limit`);
   }
 
   private async cleanupByTime(adminforth: IAdminForth, resourceConfig: AdminForthResource) {
-    const maxAgeMs = parseDuration(this.options.deleteOlderThan!);
-    const threshold = Date.now() - maxAgeMs;
-    const resource = adminforth.resource(this.resource.resourceId);
+    const threshold = new Date(Date.now() - parseDuration(this.options.deleteOlderThan!)).toISOString();
+    const resource = adminforth.resource(resourceConfig.resourceId);
+    const filter = Filters.LT(this.options.createdAtField, threshold);
 
-    const allRecords = await resource.list([], null, null, [Sorts.ASC(this.options.createdAtField)]);
-    const toDelete = allRecords.filter(r => new Date(r[this.options.createdAtField]).getTime() < threshold);
+    const deleted = await this.deleteOldest(resource, resourceConfig, [filter], await resource.count([filter]));
+    console.log(`AutoRemovePlugin: deleted ${deleted} records due to time-based limit`);
+  }
 
-    const pkColumn = this.resource.columns.find(c => c.primaryKey)!.name;
-    const ids = toDelete.map(r => r[pkColumn]);
-    await resource.dataConnector.deleteMany({ resource: resourceConfig, recordIds: ids });
-
-    console.log(`AutoRemovePlugin: deleted ${toDelete.length} records due to time-based limit`);
+  // counting up front bounds the loop even when a connector deletes asynchronously (ClickHouse mutations)
+  private async deleteOldest(resource: IOperationalResource, resourceConfig: AdminForthResource, filters: IAdminForthSingleFilter[], total: number) {
+    const pkColumn = resourceConfig.columns.find(c => c.primaryKey)!.name;
+    let deleted = 0;
+    while (deleted < total) {
+      const batch = await resource.list(filters, Math.min(DELETE_BATCH_SIZE, total - deleted), null, [Sorts.ASC(this.options.createdAtField)]);
+      if (!batch.length) break;
+      await resource.dataConnector.deleteMany({ resource: resourceConfig, recordIds: batch.map(r => r[pkColumn]) });
+      deleted += batch.length;
+    }
+    return deleted;
   }
 
   setupEndpoints(server: IHttpServer) {
