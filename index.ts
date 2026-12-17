@@ -102,6 +102,11 @@ export default class AutoRemovePlugin extends AdminForthPlugin {
     server.endpoint({
       method: 'POST',
       path: `/plugin/${this.pluginInstanceId}/cleanup`,
+      agent: {
+        requiresHumanApproval: true,
+        idempotent: true,
+        callsExternalServices: false,
+      },
       handler: async () => {
         try {
           await this.runCleanup(this.adminforth);
