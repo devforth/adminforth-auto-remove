@@ -33,12 +33,9 @@ export interface PluginOptions extends PluginsCommonOptions {
   keepAtLeast?: HumanNumber;
 
   /**
-   * Minimum number of items to always keep in count-based mode.
-   * This acts as a safety threshold together with `keepAtLeast`.
-   * Example formats: '100', '1k', '10k', '1m'.
-   * 
-   * Validation ensures that minItemsKeep <= keepAtLeast. 
-  */
+   * for time-based mode: never delete below this many records, the newest ones are kept
+   * even when they are older than deleteOlderThan ('100', '1k', '10k', '1m')
+   */
   minItemsKeep?: HumanNumber;
 
   /**

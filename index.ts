@@ -42,21 +42,11 @@ export default class AutoRemovePlugin extends AdminForthPlugin {
     if (this.options.mode !== 'time-based' && this.options.mode !== 'count-based'){
       throw new Error(`wrong delete mode "${this.options.mode}", please set "time-based" or "count-based"`);
     }
-    if (this.options.mode === 'count-based') {
-      if (!this.options.keepAtLeast) {
-        throw new Error('keepAtLeast is required for count-based mode');
-      }
-      if (this.options.minItemsKeep && parseHumanNumber(this.options.minItemsKeep) > parseHumanNumber(this.options.keepAtLeast)) {
-        throw new Error(
-          `Option "minItemsKeep" (${this.options.minItemsKeep}) cannot be greater than "keepAtLeast" (${this.options.keepAtLeast}). Please set "minItemsKeep" less than or equal to "keepAtLeast"`
-        );
-      }
+    if (this.options.mode === 'count-based' && !this.options.keepAtLeast) {
+      throw new Error('keepAtLeast is required for count-based mode');
     }
     if (this.options.mode === 'time-based' && !this.options.deleteOlderThan) {
       throw new Error('deleteOlderThan is required for time-based mode');
-    }
-    if (this.options.mode === 'count-based' && !this.options.minItemsKeep){
-      throw new Error('minItemsKeep is required');
     }
   }
 
@@ -86,7 +76,12 @@ export default class AutoRemovePlugin extends AdminForthPlugin {
     const resource = adminforth.resource(resourceConfig.resourceId);
     const filter = Filters.LT(this.options.createdAtField, threshold);
 
-    const deleted = await this.deleteOldest(resource, resourceConfig, [filter], await resource.count([filter]));
+    let total = await resource.count([filter]);
+    if (this.options.minItemsKeep) {
+      total = Math.min(total, await resource.count([]) - parseHumanNumber(this.options.minItemsKeep));
+    }
+
+    const deleted = await this.deleteOldest(resource, resourceConfig, [filter], total);
     console.log(`AutoRemovePlugin: deleted ${deleted} records due to time-based limit`);
   }
 

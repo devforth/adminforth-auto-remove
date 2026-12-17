@@ -70,12 +70,9 @@ export interface PluginOptions {
   keepAtLeast?: HumanNumber;
 
   /**
-   * Minimum number of items to always keep in count-based mode.
-   * This acts as a safety threshold together with `keepAtLeast`.
-   * Example formats: '100', '1k', '10k', '1m'.
-   * 
-   * Validation ensures that minItemsKeep <= keepAtLeast. 
-  */
+   * for time-based mode: never delete below this many records, the newest ones are kept
+   * even when they are older than deleteOlderThan ('100', '1k', '10k', '1m')
+   */
   minItemsKeep?: HumanNumber;
 
   /**
@@ -102,7 +99,6 @@ new AutoRemovePlugin({
         mode: 'count-based',            
         keepAtLeast: '200',                  
         interval: '1mo',                  
-        minItemsKeep: '180',       
       }),
 ```
 
@@ -113,6 +109,7 @@ new AutoRemovePlugin({
         mode: 'time-based',
         deleteOlderThan: '3mo',
         interval: '1mo',  
+        minItemsKeep: '100', // optional
       }),
 ```
 
@@ -125,7 +122,9 @@ After running **AutoRemovePlugin**, old or excess records are deleted automatica
   Example: `keepAtLeast = 500` → table with 650 records deletes 150 oldest.
 
 - **Time-based mode:** deletes records older than `deleteOlderThan`.  
-  Example: `deleteOlderThan = '7d'` → removes records older than 7 days.
+  Example: `deleteOlderThan = '7d'` → removes records older than 7 days.  
+  With `minItemsKeep` the table never drops below that many records.  
+  Example: `minItemsKeep = '100'`, 150 records, 120 of them older than 7 days → deletes 50 oldest.
 
 - **Manual cleanup:** `POST /plugin/{pluginInstanceId}/cleanup`, returns `{ "ok": true }`.
 
