@@ -9,11 +9,11 @@ export type HumanNumber = string;
 
 /**
  * s
- * min
+ * m
  * h
  * d 
  * w 
- * mon
+ * mo
  * y 
  */
 export type HumanDuration = string;
