@@ -64,10 +64,11 @@ export default class AutoRemovePlugin extends AdminForthPlugin {
   
   private async cleanupByCount(adminforth: IAdminForth, resourceConfig: AdminForthResource) {
     const resource = adminforth.resource(resourceConfig.resourceId);
-    const total = await resource.count([]) - parseHumanNumber(this.options.keepAtLeast!);
+    const keep = Math.round(parseHumanNumber(this.options.keepAtLeast!));
+    const total = await resource.count([]) - keep;
     if (total <= 0) return;
 
-    const deleted = await this.deleteOldest(resource, resourceConfig, [], total);
+    const deleted = await this.deleteOldest(resource, resourceConfig, [], total, keep);
     console.log(`AutoRemovePlugin: deleted ${deleted} records due to count-based limit`);
   }
 
@@ -77,21 +78,32 @@ export default class AutoRemovePlugin extends AdminForthPlugin {
     const filter = Filters.LT(this.options.createdAtField, threshold);
 
     let total = await resource.count([filter]);
+    let keep = 0;
     if (this.options.minItemsKeep) {
-      total = Math.min(total, await resource.count([]) - parseHumanNumber(this.options.minItemsKeep));
+      keep = Math.round(parseHumanNumber(this.options.minItemsKeep));
+      total = Math.min(total, await resource.count([]) - keep);
     }
 
-    const deleted = await this.deleteOldest(resource, resourceConfig, [filter], total);
+    const deleted = await this.deleteOldest(resource, resourceConfig, [filter], total, keep);
     console.log(`AutoRemovePlugin: deleted ${deleted} records due to time-based limit`);
   }
 
   // counting up front bounds the loop even when a connector deletes asynchronously (ClickHouse mutations)
-  private async deleteOldest(resource: IOperationalResource, resourceConfig: AdminForthResource, filters: IAdminForthSingleFilter[], total: number) {
+  private async deleteOldest(resource: IOperationalResource, resourceConfig: AdminForthResource, filters: IAdminForthSingleFilter[], total: number, keep: number) {
     const pkColumn = resourceConfig.columns.find(c => c.primaryKey)!.name;
+    const dateField = this.options.createdAtField;
     let deleted = 0;
     while (deleted < total) {
-      const batch = await resource.list(filters, Math.min(DELETE_BATCH_SIZE, total - deleted), null, [Sorts.ASC(this.options.createdAtField)]);
+      const size = Math.min(DELETE_BATCH_SIZE, total - deleted);
+      let batch = await resource.list(filters, size + 1, null, [Sorts.ASC(dateField)]);
+      // the batch ends among equal dates: sort by the key too, so that two runs choose the same records (on MongoDB an index on the date does not serve this sort)
+      if (keep && batch.length > size && String(batch[size][dateField]) === String(batch[size - 1][dateField])) {
+        batch = await resource.list(filters, size, null, [Sorts.ASC(dateField), Sorts.ASC(pkColumn)]);
+      }
+      batch = batch.slice(0, size);
       if (!batch.length) break;
+      // another app instance may clean up at the same time: what it has deleted already must not be made up for with newer records
+      if (keep && await resource.count([]) < keep + batch.length) break;
       await resource.dataConnector.deleteMany({ resource: resourceConfig, recordIds: batch.map(r => r[pkColumn]) });
       deleted += batch.length;
     }
